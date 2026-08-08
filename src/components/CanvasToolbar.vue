@@ -106,6 +106,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useKeyboardStore } from '@/stores/keyboard'
+import { useLayoutTransformsStore } from '@/stores/layoutTransforms'
 import { SPECIAL_KEYS, type SpecialKeyTemplate } from '@/data/specialKeys'
 import LegendToolsPanel from './LegendToolsPanel.vue'
 import RotationOriginsPanel from './RotationOriginsPanel.vue'
@@ -117,6 +118,7 @@ import ToolbarHistorySection from './ToolbarHistorySection.vue'
 
 // Store
 const keyboardStore = useKeyboardStore()
+const layoutTransformsStore = useLayoutTransformsStore()
 
 // Special keys data
 const specialKeys = SPECIAL_KEYS
@@ -151,6 +153,15 @@ interface ExtraTool {
 const extraTools = computed((): ExtraTool[] => {
   const isPreview = keyboardStore.isLayoutPreviewMode
   return [
+    {
+      id: 'bezier-layout',
+      name: 'Layout on Bézier Curve',
+      description: 'Arrange selected keys on a collision-free cubic curve',
+      disabled:
+        isPreview ||
+        (keyboardStore.selectedKeys.length < 2 && layoutTransformsStore.transforms.length === 0),
+      action: () => setMode('bezier'),
+    },
     {
       id: 'legend-tools',
       name: 'Legend Tools',
@@ -218,7 +229,9 @@ const requestCanvasFocus = () => {
   window.dispatchEvent(new CustomEvent('request-canvas-focus'))
 }
 
-const setMode = (mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly') => {
+const setMode = (
+  mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly' | 'bezier',
+) => {
   keyboardStore.setCanvasMode(mode)
   requestCanvasFocus()
 }

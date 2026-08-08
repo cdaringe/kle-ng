@@ -9,6 +9,48 @@ export interface ErgogenUrlData {
   config: string
 }
 
+export interface UrlDocumentState {
+  version: 1
+  history: unknown[]
+  historyIndex: number
+  filename?: string
+}
+
+const MAX_DOCUMENT_SIZE = 10_000_000
+
+export function encodeDocumentToUrl(documentState: UrlDocumentState): string {
+  return LZString.compressToEncodedURIComponent(JSON.stringify(documentState))
+}
+
+export function decodeDocumentFromUrl(encodedData: string): UrlDocumentState {
+  const decompressed = LZString.decompressFromEncodedURIComponent(encodedData)
+  if (!decompressed || decompressed.length > MAX_DOCUMENT_SIZE) {
+    throw new Error('Invalid or oversized document URL')
+  }
+  const state = JSON.parse(decompressed) as UrlDocumentState
+  if (
+    state.version !== 1 ||
+    !Array.isArray(state.history) ||
+    !Number.isInteger(state.historyIndex)
+  ) {
+    throw new Error('Invalid document URL structure')
+  }
+  return state
+}
+
+export function generateDocumentShareableUrl(
+  documentState: UrlDocumentState,
+  baseUrl?: string,
+): string {
+  const base = baseUrl || window.location.origin + window.location.pathname
+  return `${base}#document=${encodeDocumentToUrl(documentState)}`
+}
+
+export function extractDocumentFromCurrentUrl(): UrlDocumentState | null {
+  if (!window.location.hash.startsWith('#document=')) return null
+  return decodeDocumentFromUrl(window.location.hash.substring(10))
+}
+
 /**
  * Encode layout data into a compressed URL-safe string using KLE format
  */

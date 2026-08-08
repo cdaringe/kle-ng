@@ -102,6 +102,16 @@
         :scrollTop="containerScrollTop"
       />
 
+      <BezierLayoutPanel
+        :visible="keyboardStore.canvasMode === 'bezier'"
+        :canvas-width="canvasWidth"
+        :canvas-height="canvasHeight"
+        :zoom="zoom"
+        :unit="renderOptions.unit"
+        :coordinate-offset="getCoordinateSystemOffset()"
+        @close="renderScheduler.schedule(renderKeyboard)"
+      />
+
       <!-- Debug Overlay (development mode only) -->
       <DebugOverlay
         v-if="isDevMode"
@@ -178,6 +188,7 @@ import { collapseToQmkLayout } from '@/utils/qmk-layout-options'
 import { useMatrixDrawingStore } from '@/stores/matrix-drawing'
 import { useFontStore } from '@/stores/font'
 import { useLayoutEditorSettingsStore } from '@/stores/layoutEditorSettings'
+import { useLayoutTransformsStore } from '@/stores/layoutTransforms'
 import { CanvasRenderer, type RenderOptions } from '@/utils/canvas-renderer'
 import { renderScheduler } from '@/utils/utils/RenderScheduler'
 import { D } from '@/utils/decimal-math'
@@ -189,6 +200,7 @@ import { parseJsonString } from '@/utils/serialization'
 import { toast } from '@/composables/useToast'
 import RotationControlModal from '@/components/RotationControlModal.vue'
 import MoveExactlyModal from '@/components/MoveExactlyModal.vue'
+import BezierLayoutPanel from '@/components/BezierLayoutPanel.vue'
 import MatrixAnnotationOverlay from '@/components/MatrixAnnotationOverlay.vue'
 import DebugOverlay from '@/components/DebugOverlay.vue'
 import DebugControlButton from '@/components/DebugControlButton.vue'
@@ -213,6 +225,7 @@ const keyboardStore = useKeyboardStore()
 const matrixDrawingStore = useMatrixDrawingStore()
 const fontStore = useFontStore()
 const layoutEditorSettingsStore = useLayoutEditorSettingsStore()
+const layoutTransformsStore = useLayoutTransformsStore()
 const keySearch = useKeySearch()
 const { copyPngToClipboard } = useKeyboardExport()
 
@@ -412,6 +425,7 @@ const canvasCursor = computed(() => {
   if (keyboardStore.canvasMode === 'move-exactly') {
     return keyboardStore.selectedKeys.length > 0 ? 'move' : 'not-allowed'
   }
+  if (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing) return 'crosshair'
   if (keyboardStore.mouseDragMode === 'key-move') {
     return 'grabbing'
   }
@@ -1158,6 +1172,7 @@ const handleContainerMouseUp = (event: MouseEvent) => {
 const handleCanvasClick = (event: MouseEvent) => {
   if (!renderer.value) return
   if (keyboardStore.isLayoutPreviewMode) return
+  if (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing) return
 
   // Handle rotation mode - ONLY allow rotation point clicks, disable all other interactions
   if (keyboardStore.canvasMode === 'rotate') {
@@ -1272,7 +1287,10 @@ const handleMouseDown = (event: MouseEvent) => {
   }
 
   // In rotate mode, disable all mouse down interactions (no key selection/dragging)
-  if (keyboardStore.canvasMode === 'rotate') {
+  if (
+    keyboardStore.canvasMode === 'rotate' ||
+    (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing)
+  ) {
     return
   }
 
