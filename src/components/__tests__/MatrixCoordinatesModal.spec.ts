@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import MatrixCoordinatesModal from '../MatrixCoordinatesModal.vue'
 import { useKeyboardStore } from '@/stores/keyboard'
+import { useMatrixDrawingStore } from '@/stores/matrix-drawing'
 
 describe('MatrixCoordinatesModal', () => {
   let store: ReturnType<typeof useKeyboardStore>
@@ -326,6 +327,119 @@ describe('MatrixCoordinatesModal', () => {
 
       // historyIndex should have increased by exactly 1 (one snapshot for the whole session)
       expect(store.historyIndex).toBe(beforeIndex + 1)
+    })
+  })
+
+  describe('Western Duplex persistence', () => {
+    it('clears all Western Duplex state when starting over', async () => {
+      store.addKey({ x: 0, y: 0 })
+      store.keys[0]!.labels[0] = '0,'
+      const drawing = useMatrixDrawingStore()
+      drawing.isWesternDuplexEnabled = true
+      drawing.columnBusBranches.set(0, [[store.keys[0]!], [store.keys[0]!]])
+
+      const wrapper = mount(MatrixCoordinatesModal, { props: { visible: false } })
+      await wrapper.setProps({ visible: true })
+      await wrapper.get('button[aria-label="Start over"]').trigger('click')
+
+      expect(drawing.isWesternDuplexEnabled).toBe(false)
+      expect(drawing.columnBusBranches.size).toBe(0)
+      expect(drawing.columnBusEdges).toEqual([])
+    })
+
+    it('automatically pairs columns from the outside inward by screen position', async () => {
+      ;[
+        { x: 0, column: 10 },
+        { x: 1, column: 7 },
+        { x: 2, column: 4 },
+        { x: 3, column: 2 },
+      ].forEach(({ x, column }, row) => {
+        store.addKey({ x, y: 0 })
+        store.keys[row]!.labels[0] = `${row},${column}`
+      })
+
+      const drawing = useMatrixDrawingStore()
+      drawing.isWesternDuplexEnabled = true
+      drawing.loadExistingAssignments(
+        new Map(store.keys.map((key, row) => [row, [key]])),
+        new Map([
+          [10, [store.keys[0]!]],
+          [7, [store.keys[1]!]],
+          [4, [store.keys[2]!]],
+          [2, [store.keys[3]!]],
+        ]),
+      )
+
+      const wrapper = mount(MatrixCoordinatesModal, { props: { visible: false } })
+      await wrapper.setProps({ visible: true })
+      await wrapper.get('[data-testid="auto-duplex-columns"]').trigger('click')
+
+      expect(drawing.columnBusEdges).toEqual([
+        expect.objectContaining({ canonicalIndex: 2, detachedIndex: 10 }),
+        expect.objectContaining({ canonicalIndex: 4, detachedIndex: 7 }),
+      ])
+      expect([...drawing.completedColumns.keys()].sort((a, b) => a - b)).toEqual([2, 4])
+    })
+
+    it('stays enabled across reopening without any bus connections', async () => {
+      store.addKey({ x: 0, y: 0 })
+      store.keys[0]!.labels[0] = '0,0'
+      const drawing = useMatrixDrawingStore()
+      drawing.isWesternDuplexEnabled = true
+
+      const wrapper = mount(MatrixCoordinatesModal, { props: { visible: false } })
+      await wrapper.setProps({ visible: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('[data-testid="western-duplex-toggle"]').element).toMatchObject({
+        checked: true,
+      })
+
+      await wrapper.setProps({ visible: false })
+      await wrapper.setProps({ visible: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('[data-testid="western-duplex-toggle"]').element).toMatchObject({
+        checked: true,
+      })
+    })
+
+    it('restores the enabled switch and physical branches after reopening', async () => {
+      store.addKey({ x: 0, y: 0 })
+      store.addKey({ x: 4, y: 0 })
+      const left = store.keys[0]!
+      const right = store.keys[1]!
+      left.labels[0] = '3,4'
+      right.labels[0] = '4,9'
+
+      const drawing = useMatrixDrawingStore()
+      drawing.loadExistingAssignments(
+        new Map([
+          [3, [left]],
+          [4, [right]],
+        ]),
+        new Map([
+          [4, [left]],
+          [9, [right]],
+        ]),
+      )
+      expect(drawing.connectColumnToBus(9, 4)).toBe(true)
+
+      const wrapper = mount(MatrixCoordinatesModal, { props: { visible: false } })
+      await wrapper.setProps({ visible: true })
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('[data-testid="western-duplex-toggle"]').element).toMatchObject({
+        checked: true,
+      })
+      expect(drawing.columnBusBranches.get(4)).toEqual([[left], [right]])
+
+      await wrapper.setProps({ visible: false })
+      await wrapper.setProps({ visible: true })
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('[data-testid="western-duplex-toggle"]').element).toMatchObject({
+        checked: true,
+      })
+      expect(drawing.columnBusBranches.get(4)).toEqual([[left], [right]])
     })
   })
 })

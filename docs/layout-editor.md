@@ -168,6 +168,22 @@ Automatic annotations may not produce correct results for certain keyboard layou
 
 To renumber a row or column: hover over it in any editing mode and type the new number.
 
+### Connecting columns for duplex matrices
+
+After drawing columns (or using **Annotate Automatically**), opt in with the **Western Duplex**
+switch and use the **Column bus** control to
+connect any physical column to an existing electrical column number. This supports western duplex
+wiring such as `1 + 22`, `2 + 21`, and so on. Connecting two existing numbers merges their column
+wires, retains the smaller number, and draws their shared bus above the keys.
+Each connection uses its own lane so bus edges do not overlap. Use **Clear edge** beside a
+connection to restore the detached column and its original row assignments. Turning Western Duplex
+off clears all bus edges. The mode is off by default.
+
+When two connected columns contain the same row numbers, the keys on the selected source column
+are moved to the next free rows on that electrical column. This prevents duplicate matrix
+coordinates, and the updated `row,column` labels are used directly by VIA/QMK export and the PCB
+generator.
+
 ::: tip
 To export a PNG with the matrix wire overlay visible, open the **Add Switch Matrix Coordinates** tool first, then use **Export → Download PNG**.
 :::

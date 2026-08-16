@@ -340,32 +340,63 @@ const detectHover = (canvasX: number, canvasY: number) => {
   if (!hoveredAnchor.value && !hoveredSegment.value) {
     // Check column segments
     for (const [colIndex, keySequence] of matrixDrawingStore.completedColumns) {
-      // Filter to default layout keys for segment detection
-      const defaultKeys = filterDefaultLayoutKeys(keySequence)
-      if (defaultKeys.length < 2) continue
+      const storedBranches = matrixDrawingStore.columnBusBranches.get(colIndex)
+      const branches = storedBranches ?? [keySequence]
 
-      for (let i = 0; i < defaultKeys.length - 1; i++) {
-        const startKey = defaultKeys[i]
-        const endKey = defaultKeys[i + 1]
-        if (!startKey || !endKey) continue
+      for (const branch of branches) {
+        const defaultKeys = filterDefaultLayoutKeys(branch)
+        if (defaultKeys.length < 2) continue
 
-        const start = getKeyCenter(startKey)
-        const end = getKeyCenter(endKey)
+        for (let i = 0; i < defaultKeys.length - 1; i++) {
+          const startKey = defaultKeys[i]
+          const endKey = defaultKeys[i + 1]
+          if (!startKey || !endKey) continue
 
-        if (
-          isPointNearLine(canvasX, canvasY, start.x, start.y, end.x, end.y, LINE_HOVER_THRESHOLD)
-        ) {
-          // Map filtered indices back to original sequence indices for segment operations
-          const originalStartIndex = keySequence.indexOf(startKey)
-          const originalEndIndex = keySequence.indexOf(endKey)
-          hoveredSegment.value = {
-            type: 'column',
-            wireIndex: colIndex,
-            segmentStartIndex: originalStartIndex,
-            segmentEndIndex: originalEndIndex,
-            startKey,
-            endKey,
+          const start = getKeyCenter(startKey)
+          const end = getKeyCenter(endKey)
+
+          if (
+            isPointNearLine(canvasX, canvasY, start.x, start.y, end.x, end.y, LINE_HOVER_THRESHOLD)
+          ) {
+            hoveredSegment.value = {
+              type: 'column',
+              wireIndex: colIndex,
+              segmentStartIndex: keySequence.indexOf(startKey),
+              segmentEndIndex: keySequence.indexOf(endKey),
+              startKey,
+              endKey,
+            }
+            hoveredColumn.value = colIndex
+            return
           }
+        }
+      }
+
+      if (storedBranches && storedBranches.length > 1) {
+        const geometry = getColumnBusGeometry(storedBranches, getColumnBusLane(colIndex))
+        if (
+          geometry &&
+          (isPointNearLine(
+            canvasX,
+            canvasY,
+            geometry.minX,
+            geometry.busY,
+            geometry.maxX,
+            geometry.busY,
+            LINE_HOVER_THRESHOLD,
+          ) ||
+            geometry.anchors.some((anchor) =>
+              isPointNearLine(
+                canvasX,
+                canvasY,
+                anchor.x,
+                anchor.y,
+                anchor.x,
+                geometry.busY,
+                LINE_HOVER_THRESHOLD,
+              ),
+            ))
+        ) {
           hoveredColumn.value = colIndex
           return
         }
@@ -1003,11 +1034,19 @@ const renderCanvas = () => {
 
   // Render completed drawn columns (green)
   // Only render keys that are part of the default layout (no option,choice or choice=0)
-  matrixDrawingStore.completedColumns.forEach((keys) => {
-    const defaultKeys = filterDefaultLayoutKeys(keys)
-    if (defaultKeys.length > 0) {
-      renderColumn(defaultKeys)
+  matrixDrawingStore.completedColumns.forEach((keys, columnIndex) => {
+    const branches = matrixDrawingStore.columnBusBranches.get(columnIndex)
+    if (branches && branches.length > 1) {
+      const visibleBranches = branches
+        .map(filterDefaultLayoutKeys)
+        .filter((branch) => branch.length > 0)
+      visibleBranches.forEach(renderColumn)
+      renderColumnBus(visibleBranches, getColumnBusLane(columnIndex))
+      return
     }
+
+    const defaultKeys = filterDefaultLayoutKeys(keys)
+    if (defaultKeys.length > 0) renderColumn(defaultKeys)
   })
 
   // Render current sequence being drawn (yellow/orange)
@@ -1028,6 +1067,70 @@ const renderCanvas = () => {
   // Render hover effects on top of everything
   renderHoverEffects()
 
+  ctx.value.restore()
+}
+
+// Render only the electrical connection between physical column branches.
+// Its horizontal bus sits above every key; short stems meet the topmost key in
+// each branch, avoiding the diagonal line that previously crossed the layout.
+const getColumnBusSpan = (branches: Key[][]): number => {
+  const anchorXs = branches
+    .map(filterDefaultLayoutKeys)
+    .filter((branch) => branch.length > 0)
+    .map(
+      (branch) =>
+        branch
+          .map((key) => getKeyCenter(key))
+          .reduce((top, point) => (point.y < top.y ? point : top)).x,
+    )
+  return anchorXs.length < 2 ? 0 : Math.max(...anchorXs) - Math.min(...anchorXs)
+}
+
+// Short bridges stay nearest the keys; progressively longer bridges occupy
+// higher lanes so nested buses cross as few vertical stems as possible.
+const getColumnBusLane = (columnIndex: number): number =>
+  [...matrixDrawingStore.columnBusBranches.entries()]
+    .sort(
+      ([leftIndex, leftBranches], [rightIndex, rightBranches]) =>
+        getColumnBusSpan(leftBranches) - getColumnBusSpan(rightBranches) || leftIndex - rightIndex,
+    )
+    .findIndex(([index]) => index === columnIndex)
+
+const getColumnBusGeometry = (branches: Key[][], lane: number) => {
+  if (branches.length < 2 || !props.renderer) return null
+  const visibleBranches = branches
+    .map(filterDefaultLayoutKeys)
+    .filter((branch) => branch.length > 0)
+  if (visibleBranches.length < 2) return null
+  const anchors = visibleBranches.map((branch) =>
+    branch.map((key) => getKeyCenter(key)).reduce((top, point) => (point.y < top.y ? point : top)),
+  )
+  const unit = props.renderer.getOptions().unit
+  const busY = Math.min(...anchors.map((point) => point.y)) - unit * (0.55 + lane * 0.28)
+  return {
+    anchors,
+    busY,
+    minX: Math.min(...anchors.map((point) => point.x)),
+    maxX: Math.max(...anchors.map((point) => point.x)),
+  }
+}
+
+const renderColumnBus = (branches: Key[][], lane: number, hovered = false) => {
+  if (!ctx.value || branches.length < 2 || !props.renderer) return
+  const geometry = getColumnBusGeometry(branches, lane)
+  if (!geometry) return
+
+  ctx.value.save()
+  ctx.value.strokeStyle = hovered ? '#ffc107' : '#198754'
+  ctx.value.lineWidth = hovered ? 4 : 2
+  ctx.value.beginPath()
+  geometry.anchors.forEach((anchor) => {
+    ctx.value!.moveTo(anchor.x, anchor.y)
+    ctx.value!.lineTo(anchor.x, geometry.busY)
+  })
+  ctx.value.moveTo(geometry.minX, geometry.busY)
+  ctx.value.lineTo(geometry.maxX, geometry.busY)
+  ctx.value.stroke()
   ctx.value.restore()
 }
 
@@ -1295,9 +1398,16 @@ const renderHoverEffects = () => {
     if (hoveredColumn.value !== null) {
       const keys = matrixDrawingStore.completedColumns.get(hoveredColumn.value)
       if (keys) {
-        const defaultKeys = filterDefaultLayoutKeys(keys)
-        if (defaultKeys.length > 0) {
-          renderHoveredColumn(defaultKeys)
+        const branches = matrixDrawingStore.columnBusBranches.get(hoveredColumn.value)
+        if (branches && branches.length > 1) {
+          const visibleBranches = branches
+            .map(filterDefaultLayoutKeys)
+            .filter((branch) => branch.length > 0)
+          visibleBranches.forEach(renderHoveredColumn)
+          renderColumnBus(visibleBranches, getColumnBusLane(hoveredColumn.value), true)
+        } else {
+          const defaultKeys = filterDefaultLayoutKeys(keys)
+          if (defaultKeys.length > 0) renderHoveredColumn(defaultKeys)
         }
       }
     }

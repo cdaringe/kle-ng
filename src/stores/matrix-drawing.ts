@@ -10,6 +10,13 @@ import {
 } from '@/utils/matrix-validation'
 import { getKeyDistance } from '@/utils/keyboard-geometry'
 
+export interface ColumnBusEdge {
+  canonicalIndex: number
+  detachedIndex: number
+  keys: Key[]
+  originalRows: Map<Key, number | null>
+}
+
 export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
   // Modal state - tracks if the matrix coordinates modal is open
   const isModalOpen = ref<boolean>(false)
@@ -19,6 +26,11 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
   const currentSequence = ref<Key[]>([])
   const completedRows = ref<Map<number, Key[]>>(new Map())
   const completedColumns = ref<Map<number, Key[]>>(new Map())
+  // Physical branches retained after electrical columns are folded together.
+  // The overlay uses these to draw the bus connection above the keyboard.
+  const columnBusBranches = ref<Map<number, Key[][]>>(new Map())
+  const columnBusEdges = ref<ColumnBusEdge[]>([])
+  const isWesternDuplexEnabled = ref(false)
 
   // Track if we're continuing an existing row/column (index of the row/column being continued)
   const continuingRowIndex = ref<number | null>(null)
@@ -269,6 +281,8 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
   const clearDrawings = () => {
     completedRows.value.clear()
     completedColumns.value.clear()
+    columnBusBranches.value.clear()
+    columnBusEdges.value = []
     currentSequence.value = []
     continuingRowIndex.value = null
     continuingColumnIndex.value = null
@@ -507,6 +521,7 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
    */
   const removeColumn = (colIndex: number, skipSync = false) => {
     completedColumns.value.delete(colIndex)
+    columnBusBranches.value.delete(colIndex)
     if (skipSync) {
       skipNextSync.value = true
     }
@@ -644,6 +659,8 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
     // Clear any existing drawings
     completedRows.value.clear()
     completedColumns.value.clear()
+    columnBusBranches.value.clear()
+    columnBusEdges.value = []
 
     // Load the provided assignments
     rows.forEach((keys, rowIndex) => {
@@ -722,6 +739,13 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
       completedColumns.value.set(oldIndex, newCol)
       completedColumns.value.set(newIndex, oldCol)
 
+      const oldBranches = columnBusBranches.value.get(oldIndex)
+      const newBranches = columnBusBranches.value.get(newIndex)
+      columnBusBranches.value.delete(oldIndex)
+      columnBusBranches.value.delete(newIndex)
+      if (newBranches) columnBusBranches.value.set(oldIndex, newBranches)
+      if (oldBranches) columnBusBranches.value.set(newIndex, oldBranches)
+
       // Update labels for both columns
       newCol.forEach((key) => {
         updateKeyLabel(key, null, oldIndex)
@@ -733,12 +757,138 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
       // Just move oldIndex to newIndex
       completedColumns.value.delete(oldIndex)
       completedColumns.value.set(newIndex, oldCol)
+      const branches = columnBusBranches.value.get(oldIndex)
+      if (branches) {
+        columnBusBranches.value.delete(oldIndex)
+        columnBusBranches.value.set(newIndex, branches)
+      }
 
       // Update labels for moved column
       oldCol.forEach((key) => {
         updateKeyLabel(key, null, newIndex)
       })
     }
+  }
+
+  /**
+   * Connect a physical column wire to an electrical column bus.
+   * When the target already exists, both key sequences become one electrical
+   * column. Otherwise this behaves like a renumber operation.
+   */
+  const connectColumnToBus = (sourceIndex: number, targetIndex: number): boolean => {
+    if (sourceIndex === targetIndex || targetIndex < 0 || !Number.isInteger(targetIndex)) {
+      return false
+    }
+
+    const source = completedColumns.value.get(sourceIndex)
+    if (!source) return false
+
+    const target = completedColumns.value.get(targetIndex)
+    if (!target) {
+      // A connection never replaces a smaller name with a larger one.
+      if (targetIndex < sourceIndex) renumberColumn(sourceIndex, targetIndex)
+      return true
+    }
+
+    const canonicalIndex = Math.min(sourceIndex, targetIndex)
+    const foldedIndex = Math.max(sourceIndex, targetIndex)
+    const canonical = completedColumns.value.get(canonicalIndex)!
+    const folded = completedColumns.value.get(foldedIndex)!
+    const originalRows = new Map(
+      folded.map((key) => [key, parseMatrixCoordinates(key).row] as const),
+    )
+
+    // Preserve each physical wire's traversal order and avoid adding the same
+    // key twice if a hand-drawn column already overlaps another wire.
+    const canonicalBranches = columnBusBranches.value.get(canonicalIndex) ?? [[...canonical]]
+    const foldedBranches = columnBusBranches.value.get(foldedIndex) ?? [[...folded]]
+    const merged = [...canonical, ...folded.filter((key) => !canonical.includes(key))]
+    completedColumns.value.delete(foldedIndex)
+    completedColumns.value.set(canonicalIndex, merged)
+    columnBusBranches.value.delete(foldedIndex)
+    columnBusBranches.value.set(canonicalIndex, [...canonicalBranches, ...foldedBranches])
+    columnBusEdges.value.forEach((edge) => {
+      if (edge.canonicalIndex === foldedIndex || edge.canonicalIndex === canonicalIndex) {
+        edge.canonicalIndex = canonicalIndex
+      }
+    })
+    columnBusEdges.value.push({
+      canonicalIndex,
+      detachedIndex: foldedIndex,
+      keys: [...folded],
+      originalRows,
+    })
+    merged.forEach((key) => updateKeyLabel(key, null, canonicalIndex))
+    return true
+  }
+
+  /** Move selected physical row groups into a contiguous logical row range. */
+  const reindexRowsForKeys = (keys: Key[], firstRowIndex: number): void => {
+    const selectedKeys = new Set(keys)
+    const oldRows = [
+      ...new Set(
+        keys
+          .map((key) => parseMatrixCoordinates(key).row)
+          .filter((row): row is number => row !== null),
+      ),
+    ].sort((a, b) => a - b)
+    const rowRemap = new Map(oldRows.map((row, offset) => [row, firstRowIndex + offset]))
+    const rebuiltRows = new Map<number, Key[]>()
+
+    completedRows.value.forEach((rowKeys, rowIndex) => {
+      const retained = rowKeys.filter((key) => !selectedKeys.has(key))
+      if (retained.length > 0) rebuiltRows.set(rowIndex, retained)
+
+      const moved = rowKeys.filter((key) => selectedKeys.has(key))
+      const newRowIndex = rowRemap.get(rowIndex)
+      if (moved.length === 0 || newRowIndex === undefined) return
+      rebuiltRows.set(newRowIndex, [...(rebuiltRows.get(newRowIndex) ?? []), ...moved])
+      moved.forEach((key) => updateKeyLabel(key, newRowIndex, null))
+    })
+
+    completedRows.value = rebuiltRows
+  }
+
+  const clearColumnBusEdge = (canonicalIndex: number, detachedIndex: number): boolean => {
+    const edgeIndex = columnBusEdges.value.findIndex(
+      (edge) => edge.canonicalIndex === canonicalIndex && edge.detachedIndex === detachedIndex,
+    )
+    if (edgeIndex < 0 || completedColumns.value.has(detachedIndex)) return false
+    const edge = columnBusEdges.value[edgeIndex]!
+    const merged = completedColumns.value.get(canonicalIndex)
+    if (!merged) return false
+
+    completedColumns.value.set(
+      canonicalIndex,
+      merged.filter((key) => !edge.keys.includes(key)),
+    )
+    completedColumns.value.set(detachedIndex, [...edge.keys])
+
+    edge.keys.forEach((key) => {
+      const currentRow = parseMatrixCoordinates(key).row
+      if (currentRow !== null) {
+        const currentWire = completedRows.value.get(currentRow) ?? []
+        const remaining = currentWire.filter((rowKey) => rowKey !== key)
+        if (remaining.length === 0) completedRows.value.delete(currentRow)
+        else completedRows.value.set(currentRow, remaining)
+      }
+      const originalRow = edge.originalRows.get(key) ?? null
+      if (originalRow !== null) {
+        const originalWire = completedRows.value.get(originalRow) ?? []
+        if (!originalWire.includes(key))
+          completedRows.value.set(originalRow, [...originalWire, key])
+      }
+      updateKeyLabel(key, originalRow, detachedIndex)
+    })
+
+    const branches = columnBusBranches.value.get(canonicalIndex) ?? []
+    const remainingBranches = branches.filter(
+      (branch) => !branch.some((key) => edge.keys.includes(key)),
+    )
+    if (remainingBranches.length > 1) columnBusBranches.value.set(canonicalIndex, remainingBranches)
+    else columnBusBranches.value.delete(canonicalIndex)
+    columnBusEdges.value.splice(edgeIndex, 1)
+    return true
   }
 
   /**
@@ -783,6 +933,9 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
     currentSequence,
     completedRows,
     completedColumns,
+    columnBusBranches,
+    columnBusEdges,
+    isWesternDuplexEnabled,
     sensitivity,
     skipNextSync,
 
@@ -812,5 +965,8 @@ export const useMatrixDrawingStore = defineStore('matrix-drawing', () => {
     loadExistingAssignments,
     renumberRow,
     renumberColumn,
+    connectColumnToBus,
+    reindexRowsForKeys,
+    clearColumnBusEdge,
   }
 })

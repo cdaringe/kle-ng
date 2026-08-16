@@ -325,6 +325,95 @@
               </button>
             </div>
 
+            <div v-if="columnNumbers.length > 0" class="column-bus mb-3">
+              <div class="form-check form-switch mb-2">
+                <input
+                  id="western-duplex-enabled"
+                  v-model="isWesternDuplexEnabled"
+                  class="form-check-input"
+                  type="checkbox"
+                  role="switch"
+                  data-testid="western-duplex-toggle"
+                  @change="handleWesternDuplexToggle"
+                />
+                <label class="form-check-label small fw-bold" for="western-duplex-enabled">
+                  Western Duplex
+                </label>
+              </div>
+              <template v-if="isWesternDuplexEnabled">
+                <p class="small text-muted mb-2">
+                  Connect a physical column to another electrical column. The smaller column number
+                  is retained and the bus connection is drawn above the keys.
+                </p>
+                <button
+                  class="btn btn-outline-success btn-sm w-100 mb-2"
+                  type="button"
+                  data-testid="auto-duplex-columns"
+                  :disabled="columnNumbers.length < 2"
+                  @click="autoDuplexColumns"
+                  @mousedown.stop
+                >
+                  Auto duplex columns
+                </button>
+                <div class="input-group input-group-sm">
+                  <label class="input-group-text" for="column-bus-source">Column</label>
+                  <select
+                    id="column-bus-source"
+                    v-model.number="busSourceColumn"
+                    class="form-select"
+                    data-testid="column-bus-source"
+                    @change="busTargetColumn = null"
+                  >
+                    <option v-for="column in columnNumbers" :key="column" :value="column">
+                      {{ column }}
+                    </option>
+                  </select>
+                  <span class="input-group-text">to col</span>
+                  <select
+                    v-model.number="busTargetColumn"
+                    class="form-select"
+                    data-testid="column-bus-target"
+                    aria-label="Electrical column bus number"
+                  >
+                    <option :value="null" disabled>Select column</option>
+                    <option v-for="column in busTargetColumns" :key="column" :value="column">
+                      {{ column }}
+                    </option>
+                  </select>
+                  <button
+                    class="btn btn-outline-success"
+                    type="button"
+                    data-testid="column-bus-connect"
+                    :disabled="!canConnectColumnToBus"
+                    @click="connectColumnToBus"
+                    @mousedown.stop
+                  >
+                    Connect
+                  </button>
+                </div>
+                <div v-if="columnBusEdges.length > 0" class="mt-2 d-flex flex-column gap-1">
+                  <div
+                    v-for="edge in columnBusEdges"
+                    :key="`${edge.canonicalIndex}-${edge.detachedIndex}`"
+                    class="bus-edge-row"
+                  >
+                    <span class="small"
+                      >Column {{ edge.detachedIndex }} → {{ edge.canonicalIndex }}</span
+                    >
+                    <button
+                      type="button"
+                      class="btn btn-outline-danger btn-sm py-0"
+                      :data-testid="`column-bus-clear-${edge.detachedIndex}`"
+                      @click="clearColumnBusEdge(edge.canonicalIndex, edge.detachedIndex)"
+                      @mousedown.stop
+                    >
+                      Clear edge
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </div>
+
             <!-- Drawing Type Toggle -->
             <div class="mb-3">
               <p class="mb-0 mt-1 small">Select editing mode:</p>
@@ -528,6 +617,7 @@ import { useDraggablePanel } from '@/composables/useDraggablePanel'
 import { useKeyboardStore, type Key } from '@/stores/keyboard'
 import { useMatrixDrawingStore } from '@/stores/matrix-drawing'
 import { createEmptyLabels } from '@/utils/array-helpers'
+import { getKeyCenter } from '@/utils/keyboard-geometry'
 import {
   extractMatrixAssignments,
   extractMatrixAssignmentsWithPartial,
@@ -588,6 +678,14 @@ const cols = ref<MatrixItem[]>([])
 const hasRecordedPreModalState = ref(false)
 const isShowingExistingAnnotation = ref(false)
 const annotationIssues = ref<{ duplicates: { position: string; keys: Key[] }[] } | null>(null)
+const busSourceColumn = ref<number | null>(null)
+const busTargetColumn = ref<number | null>(null)
+const isWesternDuplexEnabled = computed({
+  get: () => matrixDrawingStore.isWesternDuplexEnabled,
+  set: (enabled: boolean) => {
+    matrixDrawingStore.isWesternDuplexEnabled = enabled
+  },
+})
 
 // Dragging functionality
 const { position, panelRef, handleMouseDown, handleHeaderMouseDown, initializePosition } =
@@ -673,8 +771,10 @@ const isAnnotationComplete = computed(() => {
 // Methods
 const acceptWarning = () => {
   recordPreModalStateIfNeeded()
-  // Hide the existing matrix overlay since we're about to remove all legends
-  exitPreviewMode()
+  // Starting over discards both the VIA annotations and every retained piece
+  // of Western Duplex state. Ordinary close/reopen paths preserve this state.
+  isWesternDuplexEnabled.value = false
+  matrixDrawingStore.clearDrawings()
 
   // Remove all legends from regular keys only (skip decal/ghost keys)
   keyboardStore.keys.forEach((key) => {
@@ -844,10 +944,24 @@ const showExistingMatrixOverlay = (
       keySequence,
     }))
 
-  // Use loadExistingAssignments to preserve original indices in the drawing store.
-  // This avoids re-indexing from 0 that completeSequence() would cause.
-  matrixDrawingStore.clearDrawings()
-  matrixDrawingStore.loadExistingAssignments(existingRows, existingCols)
+  const sameKeys = (left: Key[] | undefined, right: Key[]) =>
+    left !== undefined && left.length === right.length && right.every((key) => left.includes(key))
+  const retainedDuplexMatchesLabels =
+    matrixDrawingStore.columnBusEdges.length > 0 &&
+    matrixDrawingStore.completedRows.size === existingRows.size &&
+    matrixDrawingStore.completedColumns.size === existingCols.size &&
+    [...existingRows].every(([index, keys]) =>
+      sameKeys(matrixDrawingStore.completedRows.get(index), keys),
+    ) &&
+    [...existingCols].every(([index, keys]) =>
+      sameKeys(matrixDrawingStore.completedColumns.get(index), keys),
+    )
+
+  // Preserve physical duplex branches when reopening the same annotation.
+  // Reload normally for a different or externally changed keyboard.
+  if (!retainedDuplexMatchesLabels) {
+    matrixDrawingStore.loadExistingAssignments(existingRows, existingCols)
+  }
 }
 
 // Proceed with original indices (user chose not to normalize)
@@ -886,18 +1000,17 @@ const normalizeAndProceed = () => {
 }
 
 const exitPreviewMode = () => {
-  // Clear the matrix drawing store to hide the overlay
-  matrixDrawingStore.clearDrawings()
+  // The overlay is hidden by isModalOpen. Keep completed drawings here so
+  // physical Western Duplex branches survive closing and reopening the tool.
+  matrixDrawingStore.disableDrawing()
 }
 
 const handleClose = () => {
-  // Close the modal and clear drawings (but keep labels on keys)
-  // Stop drawing if active
+  // Close the modal while retaining completed drawings. VIA labels describe
+  // the electrical matrix, but cannot encode physical duplex branches.
   if (matrixDrawingStore.isDrawing) {
     matrixDrawingStore.disableDrawing()
   }
-  // Clear the store drawings so overlay hides
-  matrixDrawingStore.clearDrawings()
 
   emit('cancel')
 }
@@ -905,22 +1018,24 @@ const handleClose = () => {
 const handleCancel = () => {
   // This is only called from the close button in the header or warning step
   emit('cancel')
-  resetState()
+  resetState(false)
 }
 
-const resetState = () => {
+const resetState = (clearDrawings = true) => {
   step.value = 'warning'
   // Note: 'normalize' step is a transient state; it resets to 'warning' on close
   rows.value = []
   cols.value = []
   isShowingExistingAnnotation.value = false
   annotationIssues.value = null
+  busSourceColumn.value = null
+  busTargetColumn.value = null
   hasRecordedPreModalState.value = false
   // Also stop any active drawing and clear drawings
   if (matrixDrawingStore.isDrawing) {
     matrixDrawingStore.disableDrawing()
   }
-  matrixDrawingStore.clearDrawings()
+  if (clearDrawings) matrixDrawingStore.clearDrawings()
 }
 
 // Drawing state and methods
@@ -928,6 +1043,83 @@ const drawingType = ref<'row' | 'column' | 'remove'>('row')
 
 // Computed
 const hasDrawings = computed(() => matrixDrawingStore.hasDrawings)
+const columnNumbers = computed(() =>
+  Array.from(matrixDrawingStore.completedColumns.keys()).sort((a, b) => a - b),
+)
+const busTargetColumns = computed(() =>
+  columnNumbers.value.filter((column) => column !== busSourceColumn.value),
+)
+const columnBusEdges = computed(() => matrixDrawingStore.columnBusEdges)
+const canConnectColumnToBus = computed(
+  () =>
+    busSourceColumn.value !== null &&
+    busTargetColumn.value !== null &&
+    matrixDrawingStore.completedColumns.has(busSourceColumn.value) &&
+    matrixDrawingStore.completedColumns.has(busTargetColumn.value) &&
+    busSourceColumn.value !== busTargetColumn.value,
+)
+
+const connectColumnToBus = () => {
+  if (!isWesternDuplexEnabled.value || !canConnectColumnToBus.value) return
+  const source = busSourceColumn.value!
+  const target = busTargetColumn.value!
+  if (matrixDrawingStore.connectColumnToBus(source, target)) {
+    isShowingExistingAnnotation.value = false
+    busSourceColumn.value = columnNumbers.value[0] ?? null
+    busTargetColumn.value = null
+  }
+}
+
+const autoDuplexColumns = () => {
+  const averageX = (keys: Key[]) =>
+    keys.reduce((sum, key) => sum + getKeyCenter(key).x, 0) / keys.length
+  const columnsByHorizontalPosition = [...matrixDrawingStore.completedColumns.entries()].sort(
+    ([leftIndex, leftKeys], [rightIndex, rightKeys]) =>
+      averageX(leftKeys) - averageX(rightKeys) || leftIndex - rightIndex,
+  )
+
+  const pairs: [number, number][] = []
+  const leftKeys: Key[] = []
+  const rightKeys: Key[] = []
+  for (
+    let left = 0, right = columnsByHorizontalPosition.length - 1;
+    left < right;
+    left++, right--
+  ) {
+    const leftColumn = columnsByHorizontalPosition[left]
+    const rightColumn = columnsByHorizontalPosition[right]
+    if (!leftColumn || !rightColumn) continue
+    pairs.push([leftColumn[0], rightColumn[0]])
+    leftKeys.push(...leftColumn[1])
+    rightKeys.push(...rightColumn[1])
+  }
+
+  const highestLeftRow = Math.max(
+    -1,
+    ...leftKeys
+      .map((key) => parseViaLabelWithPartial(key.labels[0])?.row)
+      .filter((row): row is number => row !== null && row !== undefined),
+  )
+  matrixDrawingStore.reindexRowsForKeys(rightKeys, highestLeftRow + 1)
+  pairs.forEach(([leftColumn, rightColumn]) => {
+    matrixDrawingStore.connectColumnToBus(rightColumn, leftColumn)
+  })
+
+  isShowingExistingAnnotation.value = false
+  busSourceColumn.value = columnNumbers.value[0] ?? null
+  busTargetColumn.value = null
+}
+
+const clearColumnBusEdge = (canonicalIndex: number, detachedIndex: number) => {
+  matrixDrawingStore.clearColumnBusEdge(canonicalIndex, detachedIndex)
+}
+
+const handleWesternDuplexToggle = () => {
+  if (isWesternDuplexEnabled.value) return
+  ;[...matrixDrawingStore.columnBusEdges].reverse().forEach((edge) => {
+    matrixDrawingStore.clearColumnBusEdge(edge.canonicalIndex, edge.detachedIndex)
+  })
+}
 
 const setDrawingType = (type: 'row' | 'column' | 'remove') => {
   // Set the drawing type
@@ -966,6 +1158,10 @@ const syncDrawingsToModal = () => {
       index: colNumber,
       keySequence,
     }))
+
+  if (busSourceColumn.value === null || !drawings.columns.has(busSourceColumn.value)) {
+    busSourceColumn.value = columnNumbers.value[0] ?? null
+  }
 }
 
 // Watch for changes in store's completed drawings and sync to modal
@@ -1011,7 +1207,10 @@ watch(
       const modalWidth = 550
       const margin = 20
       initializePosition({ x: window.innerWidth - modalWidth - margin, y: 100 })
-      resetState()
+      // Preserve completed drawing metadata across a close/reopen cycle. In
+      // particular, physical duplex branches cannot be recovered from VIA's
+      // electrical row,column labels alone.
+      resetState(false)
 
       // Handle the five scenarios:
       // 1. Completely annotated layout WITH invalid duplicates → show warning step
@@ -1020,6 +1219,7 @@ watch(
           keyboardStore.keys,
         )
         showExistingMatrixOverlay(existingRows, existingCols)
+        if (matrixDrawingStore.columnBusEdges.length > 0) isWesternDuplexEnabled.value = true
         step.value = 'warning'
       }
       // 2. Completely annotated layout WITHOUT invalid duplicates
@@ -1028,7 +1228,15 @@ watch(
           keyboardStore.keys,
         )
         showExistingMatrixOverlay(existingRows, existingCols)
-        if (indicesNeedNormalization(existingRows, existingCols)) {
+        if (matrixDrawingStore.columnBusEdges.length > 0) isWesternDuplexEnabled.value = true
+        // Missing column numbers are intentional after Western Duplex folds a
+        // physical column into another electrical column. Rebuilding the maps
+        // through normalization would discard that physical branch topology.
+        if (
+          !isWesternDuplexEnabled.value &&
+          matrixDrawingStore.columnBusEdges.length === 0 &&
+          indicesNeedNormalization(existingRows, existingCols)
+        ) {
           // Prompt the user before re-indexing their carefully chosen values
           step.value = 'normalize'
         } else {
@@ -1134,6 +1342,7 @@ defineExpose({
   z-index: 1000;
   width: 550px;
   user-select: none;
+  max-height: 80vh;
 }
 
 /* Mobile anchoring */
@@ -1157,7 +1366,7 @@ defineExpose({
 
   .matrix-modal .panel-content {
     border-radius: 0 !important;
-    height: 100% !important;
+    max-height: 70vh !important;
     display: flex !important;
     flex-direction: column !important;
   }
@@ -1175,6 +1384,9 @@ defineExpose({
   box-shadow: var(--bs-box-shadow-lg);
   border: 1px solid var(--bs-border-color);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
 }
 
 .panel-header {
@@ -1211,6 +1423,8 @@ defineExpose({
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .panel-footer {
@@ -1238,8 +1452,7 @@ defineExpose({
 .draw-section {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  overflow: hidden;
+  flex: 0 0 auto;
 }
 
 .draw-header {
@@ -1270,6 +1483,22 @@ defineExpose({
 
 .info-section-light li:last-child {
   margin-bottom: 0;
+}
+
+.column-bus {
+  padding: 12px;
+  border: 1px solid var(--bs-success-border-subtle);
+  border-radius: 6px;
+  background: var(--bs-success-bg-subtle);
+}
+
+.bus-edge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--bs-body-bg);
 }
 
 /* Progress info styles */
