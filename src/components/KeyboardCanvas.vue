@@ -102,6 +102,17 @@
         :scrollTop="containerScrollTop"
       />
 
+      <BezierLayoutPanel
+        :visible="keyboardStore.canvasMode === 'bezier'"
+        :canvas-width="canvasWidth"
+        :canvas-height="canvasHeight"
+        :zoom="zoom"
+        :unit="renderOptions.unit"
+        :coordinate-offset="bezierDragCoordinateOffset ?? getCoordinateSystemOffset()"
+        @close="renderScheduler.schedule(renderKeyboard)"
+        @drag-state-change="handleBezierDragStateChange"
+      />
+
       <!-- Debug Overlay (development mode only) -->
       <DebugOverlay
         v-if="isDevMode"
@@ -178,6 +189,7 @@ import { collapseToQmkLayout } from '@/utils/qmk-layout-options'
 import { useMatrixDrawingStore } from '@/stores/matrix-drawing'
 import { useFontStore } from '@/stores/font'
 import { useLayoutEditorSettingsStore } from '@/stores/layoutEditorSettings'
+import { useLayoutTransformsStore } from '@/stores/layoutTransforms'
 import { CanvasRenderer, type RenderOptions } from '@/utils/canvas-renderer'
 import { renderScheduler } from '@/utils/utils/RenderScheduler'
 import { D } from '@/utils/decimal-math'
@@ -189,6 +201,7 @@ import { parseJsonString } from '@/utils/serialization'
 import { toast } from '@/composables/useToast'
 import RotationControlModal from '@/components/RotationControlModal.vue'
 import MoveExactlyModal from '@/components/MoveExactlyModal.vue'
+import BezierLayoutPanel from '@/components/BezierLayoutPanel.vue'
 import MatrixAnnotationOverlay from '@/components/MatrixAnnotationOverlay.vue'
 import DebugOverlay from '@/components/DebugOverlay.vue'
 import DebugControlButton from '@/components/DebugControlButton.vue'
@@ -213,6 +226,7 @@ const keyboardStore = useKeyboardStore()
 const matrixDrawingStore = useMatrixDrawingStore()
 const fontStore = useFontStore()
 const layoutEditorSettingsStore = useLayoutEditorSettingsStore()
+const layoutTransformsStore = useLayoutTransformsStore()
 const keySearch = useKeySearch()
 const { copyPngToClipboard } = useKeyboardExport()
 
@@ -330,6 +344,8 @@ const showCanvasFeedback = (message: string) => {
 }
 const containerHeight = ref(0)
 const resizeObserver = ref<ResizeObserver>()
+const isBezierHandleDragging = ref(false)
+const bezierDragCoordinateOffset = ref<{ x: number; y: number } | null>(null)
 
 // Matrix annotation state
 const matrixAnnotationVisible = ref(false)
@@ -412,6 +428,7 @@ const canvasCursor = computed(() => {
   if (keyboardStore.canvasMode === 'move-exactly') {
     return keyboardStore.selectedKeys.length > 0 ? 'move' : 'not-allowed'
   }
+  if (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing) return 'crosshair'
   if (keyboardStore.mouseDragMode === 'key-move') {
     return 'grabbing'
   }
@@ -749,6 +766,8 @@ const calculateAllBounds = () => {
 
 // Calculate coordinate system offset to handle negative coordinates
 const getCoordinateSystemOffset = () => {
+  if (bezierDragCoordinateOffset.value) return bezierDragCoordinateOffset.value
+
   const bounds = cachedBounds || calculateAllBounds()
 
   // Calculate offset needed to ensure all keys are in positive coordinates
@@ -767,6 +786,12 @@ const getCoordinateSystemOffset = () => {
 let isUpdatingCanvasSize = false
 
 const updateCanvasSize = () => {
+  // A Bezier preview changes key bounds on every pointer sample. Resizing here would also
+  // change the canvas origin/scale beneath the held handle, so the pointer would suddenly
+  // address a different curve coordinate and create a resize/curve feedback loop. Keep the
+  // viewport geometry stable for the entire handle drag and reconcile it once on release.
+  if (isBezierHandleDragging.value) return
+
   if (isUpdatingCanvasSize) {
     return
   }
@@ -833,6 +858,21 @@ const updateCanvasSize = () => {
   // Mark update as complete and clear cache
   cachedBounds = null
   isUpdatingCanvasSize = false
+}
+
+const handleBezierDragStateChange = (dragging: boolean) => {
+  if (dragging) {
+    // Freeze the origin along with the dimensions: negative key bounds can otherwise move
+    // the coordinate system even when the canvas element itself is kept at a fixed size.
+    bezierDragCoordinateOffset.value = getCoordinateSystemOffset()
+  }
+  isBezierHandleDragging.value = dragging
+  if (!dragging) {
+    updateContainerWidth()
+    updateCanvasSize()
+    bezierDragCoordinateOffset.value = null
+    renderScheduler.schedule(renderKeyboard)
+  }
 }
 
 const drawRectangleSelection = (ctx: CanvasRenderingContext2D) => {
@@ -1158,6 +1198,7 @@ const handleContainerMouseUp = (event: MouseEvent) => {
 const handleCanvasClick = (event: MouseEvent) => {
   if (!renderer.value) return
   if (keyboardStore.isLayoutPreviewMode) return
+  if (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing) return
 
   // Handle rotation mode - ONLY allow rotation point clicks, disable all other interactions
   if (keyboardStore.canvasMode === 'rotate') {
@@ -1272,7 +1313,10 @@ const handleMouseDown = (event: MouseEvent) => {
   }
 
   // In rotate mode, disable all mouse down interactions (no key selection/dragging)
-  if (keyboardStore.canvasMode === 'rotate') {
+  if (
+    keyboardStore.canvasMode === 'rotate' ||
+    (keyboardStore.canvasMode === 'bezier' && layoutTransformsStore.isEditing)
+  ) {
     return
   }
 
@@ -1980,20 +2024,7 @@ const resetView = () => {
 }
 
 const moveSelectedKeys = (deltaX: number, deltaY: number) => {
-  keyboardStore.selectedKeys.forEach((key) => {
-    key.x = D.add(key.x, deltaX)
-    key.y = D.add(key.y, deltaY)
-
-    // Update rotation origins to maintain relative offset when lock rotations is enabled
-    if (keyboardStore.lockRotations && key.rotation_angle && key.rotation_angle !== 0) {
-      if (key.rotation_x !== undefined) {
-        key.rotation_x = D.add(key.rotation_x, deltaX)
-      }
-      if (key.rotation_y !== undefined) {
-        key.rotation_y = D.add(key.rotation_y, deltaY)
-      }
-    }
-  })
+  keyboardStore.moveSelectedKeys(deltaX, deltaY)
   hasUncommittedCanvasChanges = true
   updateCanvasSize()
   renderScheduler.schedule(renderKeyboard)

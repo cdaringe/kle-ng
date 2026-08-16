@@ -15,7 +15,7 @@ The toolbar on the left side of the canvas contains the main editing tools:
 |     <img src="/move-exactly-tool-icon-light.png" class="light-only" alt="" /><img src="/move-exactly-tool-icon-dark.png" class="dark-only" alt="" />     | [**Move Exactly Tool**](#move-exactly-tool)         | Move keys by a precise amount                                                                                                                                     |
 | <img src="/rotate-selection-tool-icon-light.png" class="light-only" alt="" /><img src="/rotate-selection-tool-icon-dark.png" class="dark-only" alt="" /> | [**Rotate Selection Tool**](#rotate-selection-tool) | Rotate selected keys around anchor points                                                                                                                         |
 |           <img src="/mirror-tool-icon-light.png" class="light-only" alt="" /><img src="/mirror-tool-icon-dark.png" class="dark-only" alt="" />           | [**Mirror Tool**](#mirror-tool)                     | Create mirrored copies of selected keys                                                                                                                           |
-|           <img src="/extra-tools-icon-light.png" class="light-only" alt="" /><img src="/extra-tools-icon-dark.png" class="dark-only" alt="" />           | [**Extra Tools**](#extra-tools)                     | [Legend Tools](#legend-tools), [Matrix Coordinates](#add-switch-matrix-coordinates), [Move Rotation Origins](#move-rotation-origins), [Theme Tools](#theme-tools) |
+|           <img src="/extra-tools-icon-light.png" class="light-only" alt="" /><img src="/extra-tools-icon-dark.png" class="dark-only" alt="" />           | [**Extra Tools**](#extra-tools)                     | [Bézier Curve Layout](#bezier-curve-layout), [Legend Tools](#legend-tools), [Matrix Coordinates](#add-switch-matrix-coordinates), [Move Rotation Origins](#move-rotation-origins), [Theme Tools](#theme-tools) |
 
 ## Mouse Controls {#mouse-controls}
 
@@ -120,6 +120,12 @@ Create mirrored copies of selected keys with the **Mirror Tool**. Choose a mirro
 ![Mirror tool animation](/mirror-tool.gif)
 
 ## Extra Tools {#extra-tools}
+
+### Bézier Curve Layout
+
+Select two or more keys, then choose **Layout on Bézier Curve** to arrange them along an editable
+cubic curve. Drag the curve handles or adjust the controls; the layout updates without overlapping
+adjacent keys, and the transform remains editable from the same tool.
 
 Extra tools are grouped under a single button in the left toolbar. There are four:
 

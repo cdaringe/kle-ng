@@ -36,6 +36,8 @@ import { parseCache } from '../utils/caches/ParseCache'
 import { imageCache } from '../utils/caches/ImageCache'
 import { validateMatrixDuplicates } from '../utils/matrix-validation'
 import { getLayoutOptionGroups } from '../utils/layout-options'
+import { useLayoutTransformsStore } from './layoutTransforms'
+import type { KeyTransformState, LayoutTransform } from './layoutTransforms'
 
 export { Key, Keyboard, KeyboardMetadata, type Array12 } from '@adamws/kle-serial'
 
@@ -46,6 +48,8 @@ const DOCUMENT_SESSION_KEY = 'kle-ng-document-session-v1'
 export interface KeyboardHistoryState {
   keys: Key[]
   metadata: KeyboardMetadata
+  transforms?: LayoutTransform[]
+  transformBaseStates?: KeyTransformState[]
 }
 
 export interface KeyboardState {
@@ -57,7 +61,7 @@ export interface KeyboardState {
   historyIndex: number
   history: KeyboardHistoryState[]
   dirty: boolean
-  canvasMode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly'
+  canvasMode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly' | 'bezier'
   moveStep: number
   lockRotations: boolean
   mouseDragMode: 'none' | 'key-move' | 'rect-select'
@@ -117,9 +121,11 @@ export const useKeyboardStore = defineStore('keyboard', () => {
   const baselineSnapshot = ref<string>('')
 
   const createSnapshot = (): string => {
+    const transformState = useLayoutTransformsStore().snapshot()
     return JSON.stringify({
       keys: keys.value,
       metadata: metadata.value,
+      ...transformState,
     })
   }
 
@@ -135,7 +141,9 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
   const resetViewTrigger = ref(0) // Incremented when layout changes to trigger view reset
 
-  const canvasMode = ref<'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly'>('select')
+  const canvasMode = ref<'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly' | 'bezier'>(
+    'select',
+  )
   const moveStep = ref(0.25)
 
   // Initialize lockRotations from localStorage
@@ -231,15 +239,20 @@ export const useKeyboardStore = defineStore('keyboard', () => {
   const normalizedHistoryState = (state: KeyboardHistoryState) => ({
     keys: state.keys,
     metadata: state.metadata,
+    transforms: state.transforms || [],
+    transformBaseStates: state.transformBaseStates || [],
   })
 
   const saveState = (force = false) => {
     // Timeline scrubbing is read-only. In particular, ignore canvas blur commits
     // caused by focusing or dragging the rollback control.
     if (historyNavigationActive.value) return false
+    const transformState = useLayoutTransformsStore().snapshot()
     const nextState: KeyboardHistoryState = {
       keys: JSON.parse(JSON.stringify(keys.value)),
       metadata: JSON.parse(JSON.stringify(metadata.value)),
+      transforms: transformState.transforms,
+      transformBaseStates: transformState.baseStates,
     }
 
     // Applying an unchanged form, transform, or JSON document is not an edit.
@@ -564,6 +577,10 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
     keys.value = JSON.parse(JSON.stringify(state.keys))
     metadata.value = JSON.parse(JSON.stringify(state.metadata))
+    useLayoutTransformsStore().restore({
+      transforms: state.transforms,
+      baseStates: state.transformBaseStates,
+    })
     selectedKeys.value = []
 
     // Notify canvas of potential bounds changes (undo doesn't call saveState)
@@ -585,6 +602,10 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
     keys.value = JSON.parse(JSON.stringify(state.keys))
     metadata.value = JSON.parse(JSON.stringify(state.metadata))
+    useLayoutTransformsStore().restore({
+      transforms: state.transforms,
+      baseStates: state.transformBaseStates,
+    })
     selectedKeys.value = []
 
     // Notify canvas of potential bounds changes (redo doesn't call saveState)
@@ -604,6 +625,10 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     historyIndex.value = target
     keys.value = JSON.parse(JSON.stringify(state.keys))
     metadata.value = JSON.parse(JSON.stringify(state.metadata))
+    useLayoutTransformsStore().restore({
+      transforms: state.transforms,
+      baseStates: state.transformBaseStates,
+    })
     selectedKeys.value = []
     notifyKeysModified()
     usePlateGeneratorStore().requestRegenerate()
@@ -662,6 +687,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
       }
 
       selectedKeys.value = []
+      useLayoutTransformsStore().restore()
       history.value = []
       historyIndex.value = -1
       saveState()
@@ -700,6 +726,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     filename.value = ''
     history.value = []
     historyIndex.value = -1
+    useLayoutTransformsStore().restore()
 
     // Reset to default font when clearing layout
     const fontStore = useFontStore()
@@ -784,6 +811,10 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     metadata.value = JSON.parse(JSON.stringify(state.metadata))
     filename.value = saved.filename || ''
     selectedKeys.value = []
+    useLayoutTransformsStore().restore({
+      transforms: state.transforms,
+      baseStates: state.transformBaseStates,
+    })
     updateBaseline()
     resetViewTrigger.value++
     return true
@@ -819,7 +850,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
       return
     }
 
-    // Resume the complete local editor document, including undo/redo history.
+    // Resume the complete local editor document, including undo/redo and layout transforms.
     if (shouldPersistDocument()) {
       try {
         const raw = localStorage.getItem(DOCUMENT_SESSION_KEY)
@@ -882,7 +913,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
   // Toolbar actions
   const setCanvasMode = (
-    mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly',
+    mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly' | 'bezier',
   ) => {
     canvasMode.value = mode
     // Reset any ongoing operations when switching modes
@@ -927,7 +958,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
       selectedKeys.value.forEach((selectedKey) => {
         keysOriginalPositions.value.set(selectedKey, { x: selectedKey.x, y: selectedKey.y })
         // Store original rotation origins for lock rotations feature
-        if (lockRotations.value) {
+        if (selectedKey.rotation_x !== undefined || selectedKey.rotation_y !== undefined) {
           keysOriginalRotations.value.set(selectedKey, {
             rotation_x: selectedKey.rotation_x,
             rotation_y: selectedKey.rotation_y,
@@ -941,7 +972,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
       keysOriginalRotations.value.clear()
       keysOriginalPositions.value.set(key, { x: key.x, y: key.y })
       // Store original rotation origins for lock rotations feature
-      if (lockRotations.value) {
+      if (key.rotation_x !== undefined || key.rotation_y !== undefined) {
         keysOriginalRotations.value.set(key, {
           rotation_x: key.rotation_x,
           rotation_y: key.rotation_y,
@@ -961,6 +992,10 @@ export const useKeyboardStore = defineStore('keyboard', () => {
       const screenDeltaX = D.div(deltaPixelsX, CANVAS_UNIT)
       const screenDeltaY = D.div(deltaPixelsY, CANVAS_UNIT)
 
+      const rigidBezierSelection =
+        useLayoutTransformsStore().fullySelectedBezierTransforms(keys.value, draggedKeys.value)
+          .length > 0
+
       // Update all dragged keys
       draggedKeys.value.forEach((key) => {
         const originalPos = keysOriginalPositions.value.get(key)
@@ -970,7 +1005,12 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
           // When lock rotations is enabled, move everything in screen coordinates
           // When disabled, transform screen delta to world delta for rotated keys
-          if (!lockRotations.value && key.rotation_angle && key.rotation_angle !== 0) {
+          if (
+            !rigidBezierSelection &&
+            !lockRotations.value &&
+            key.rotation_angle &&
+            key.rotation_angle !== 0
+          ) {
             // Transform screen delta to world delta using rotation matrix
             // This ensures the key moves in the same direction as the mouse cursor
             const rad = D.degreesToRadians(key.rotation_angle)
@@ -988,16 +1028,15 @@ export const useKeyboardStore = defineStore('keyboard', () => {
           key.x = D.add(originalPos.x, snappedDeltaX) // Allow negative positions
           key.y = D.add(originalPos.y, snappedDeltaY)
 
-          // Update rotation origins to maintain relative offset when lock rotations is enabled
-          if (lockRotations.value && key.rotation_angle && key.rotation_angle !== 0) {
-            const originalRotation = keysOriginalRotations.value.get(key)
-            if (originalRotation) {
-              if (originalRotation.rotation_x !== undefined) {
-                key.rotation_x = D.add(originalRotation.rotation_x, snappedDeltaX)
-              }
-              if (originalRotation.rotation_y !== undefined) {
-                key.rotation_y = D.add(originalRotation.rotation_y, snappedDeltaY)
-              }
+          // A rigid contour translation carries its rotation origin. Leaving it behind makes
+          // each curved key orbit the old origin instead of moving linearly.
+          const originalRotation = keysOriginalRotations.value.get(key)
+          if ((lockRotations.value || rigidBezierSelection) && originalRotation) {
+            if (originalRotation.rotation_x !== undefined) {
+              key.rotation_x = D.add(originalRotation.rotation_x, snappedDeltaX)
+            }
+            if (originalRotation.rotation_y !== undefined) {
+              key.rotation_y = D.add(originalRotation.rotation_y, snappedDeltaY)
             }
           }
         }
@@ -1007,6 +1046,16 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
   const endKeyDrag = () => {
     if (mouseDragMode.value === 'key-move') {
+      const firstKey = draggedKeys.value[0]
+      const firstOriginal = firstKey && keysOriginalPositions.value.get(firstKey)
+      if (firstKey && firstOriginal) {
+        useLayoutTransformsStore().recordKeyTranslation(
+          keys.value,
+          draggedKeys.value,
+          D.sub(firstKey.x, firstOriginal.x),
+          D.sub(firstKey.y, firstOriginal.y),
+        )
+      }
       mouseDragMode.value = 'none'
       draggedKey.value = null
       draggedKeys.value = []
@@ -1154,13 +1203,17 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
   // Move selected keys by exact delta X and Y values (in internal units)
   const moveSelectedKeys = (deltaX: number, deltaY: number) => {
+    const rigidBezierSelection =
+      useLayoutTransformsStore().fullySelectedBezierTransforms(keys.value, selectedKeys.value)
+        .length > 0
     selectedKeys.value.forEach((key) => {
       // Add delta to current position
       key.x = D.add(key.x, deltaX)
       key.y = D.add(key.y, deltaY)
 
-      // Update rotation origins when lock rotations is enabled and key has non-zero rotation
-      if (lockRotations.value && key.rotation_angle && key.rotation_angle !== 0) {
+      // A complete contour translates rigidly; other rotated keys retain the existing lock
+      // rotations behavior.
+      if ((lockRotations.value || rigidBezierSelection) && key.rotation_angle) {
         if (key.rotation_x !== undefined) {
           key.rotation_x = D.add(key.rotation_x, deltaX)
         }
@@ -1169,6 +1222,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
         }
       }
     })
+    useLayoutTransformsStore().recordKeyTranslation(keys.value, selectedKeys.value, deltaX, deltaY)
   }
 
   // Wrapper: Move rotation origins to a specific position or key centers

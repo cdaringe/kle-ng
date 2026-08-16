@@ -131,7 +131,7 @@ defineProps<{
 }>()
 
 defineEmits<{
-  'set-mode': [mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly']
+  'set-mode': [mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly' | 'bezier']
   'select-mirror-mode': [mode: 'mirror-v' | 'mirror-h']
   'execute-extra-tool': [tool: ExtraTool]
 }>()
