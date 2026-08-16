@@ -44,7 +44,12 @@ import { ref, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { useKeyboardStore } from '@/stores/keyboard'
 import { toast } from '@/composables/useToast'
 import { processJsonLayout } from '@/utils/json-layout-processor'
-import { decodeLayoutFromUrl, fetchGistLayout, loadErgogenKeyboard } from '@/utils/url-sharing'
+import {
+  decodeLayoutFromUrl,
+  decodeDocumentFromUrl,
+  fetchGistLayout,
+  loadErgogenKeyboard,
+} from '@/utils/url-sharing'
 
 interface Props {
   isVisible: boolean
@@ -117,6 +122,14 @@ const convertGitHubBlobToRaw = (url: string): string => {
 }
 
 const importFromShareLink = async (shareUrl: string) => {
+  const documentIndex = shareUrl.indexOf('#document=')
+  if (documentIndex !== -1) {
+    const documentState = decodeDocumentFromUrl(shareUrl.substring(documentIndex + 10))
+    if (!keyboardStore.restoreDocument(documentState)) throw new Error('Invalid document history')
+    keyboardStore.updateBaseline()
+    toast.showSuccess('Document and history imported from share link', 'Import Successful')
+    return
+  }
   if (shareUrl.includes(window.location.hash) && window.location.hash.startsWith('#share=')) {
     toast.showInfo('This layout is already loaded in the current page', 'Already Loaded')
     return
@@ -236,7 +249,7 @@ const importFromUrl = async () => {
 
     if (url.includes('ergogen.xyz') && url.includes('#')) {
       await importFromErgogenUrl(url)
-    } else if (url.includes('#share=')) {
+    } else if (url.includes('#share=') || url.includes('#document=')) {
       await importFromShareLink(url)
     } else if (url.includes('#url=') || url.includes('#gist=')) {
       await importFromUrlHash(url)

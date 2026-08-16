@@ -682,7 +682,6 @@ const acceptWarning = () => {
     if (key.ghost || key.decal) return
     key.labels = createEmptyLabels()
   })
-
   step.value = 'draw'
   // Auto-enable drawing in row mode
   matrixDrawingStore.enableDrawing('row')
@@ -725,7 +724,7 @@ const proceedWithoutClearing = () => {
 // Record the pre-modal keyboard state exactly once per session so undo works
 const recordPreModalStateIfNeeded = () => {
   if (!hasRecordedPreModalState.value) {
-    keyboardStore.saveState()
+    keyboardStore.saveState(true)
     hasRecordedPreModalState.value = true
   }
 }

@@ -92,15 +92,71 @@
         </div>
       </div>
     </div>
+    <div v-if="keyboardStore.history.length > 1" class="history-timeline mt-2">
+      <button
+        class="btn btn-outline-secondary btn-sm timeline-button"
+        :disabled="!keyboardStore.canUndo"
+        title="Step backward"
+        @click="keyboardStore.undo()"
+      >
+        ‹
+      </button>
+      <input
+        class="form-range history-range"
+        type="range"
+        min="0"
+        :max="keyboardStore.history.length - 1"
+        step="1"
+        :value="keyboardStore.historyIndex"
+        aria-label="Document history position"
+        @pointerdown="beginTimelineNavigation"
+        @pointerup="endTimelineNavigation"
+        @pointercancel="endTimelineNavigation"
+        @change="endTimelineNavigation"
+        @keydown="keyboardStore.beginHistoryNavigation()"
+        @keyup="keyboardStore.endHistoryNavigation()"
+        @blur="keyboardStore.endHistoryNavigation()"
+        @input="seekHistory"
+      />
+      <button
+        class="btn btn-outline-secondary btn-sm timeline-button"
+        :disabled="!keyboardStore.canRedo"
+        title="Step forward"
+        @click="keyboardStore.redo()"
+      >
+        ›
+      </button>
+      <span class="history-position small">
+        {{ keyboardStore.historyIndex + 1 }} / {{ keyboardStore.history.length }}
+      </span>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { useKeyboardStore } from '@/stores/keyboard'
 import CustomNumberInput from './CustomNumberInput.vue'
 
 const keyboardStore = useKeyboardStore()
+
+const seekHistory = (event: Event) => {
+  keyboardStore.goToHistory(Number((event.target as HTMLInputElement).value))
+}
+
+const endTimelineNavigation = () => {
+  keyboardStore.endHistoryNavigation()
+  window.removeEventListener('pointerup', endTimelineNavigation)
+  window.removeEventListener('pointercancel', endTimelineNavigation)
+}
+
+const beginTimelineNavigation = () => {
+  keyboardStore.beginHistoryNavigation()
+  window.addEventListener('pointerup', endTimelineNavigation, { once: true })
+  window.addEventListener('pointercancel', endTimelineNavigation, { once: true })
+}
+
+onUnmounted(endTimelineNavigation)
 
 // Refs for component state
 const zoom = ref(1)
@@ -168,6 +224,33 @@ window.addEventListener('canvas-focus-change', (event: Event) => {
 /* Canvas footer theme support */
 .canvas-footer {
   background-color: var(--bs-tertiary-bg);
+}
+
+.history-timeline {
+  display: grid;
+  grid-template-columns: 30px minmax(100px, 1fr) 30px auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+.history-range {
+  margin: 0;
+}
+
+.timeline-button {
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  line-height: 1;
+}
+
+.history-position {
+  min-width: 54px;
+  text-align: right;
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Base styles - flexible approach */
