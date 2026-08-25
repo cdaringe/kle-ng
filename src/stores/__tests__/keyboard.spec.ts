@@ -405,6 +405,43 @@ describe('Keyboard Store', () => {
 
       expect(store.canRedo).toBe(false)
     })
+
+    it('should not add history for an unchanged state', () => {
+      const length = store.history.length
+      expect(store.saveState()).toBe(false)
+      expect(store.history).toHaveLength(length)
+    })
+
+    it('should preserve the forward branch for a no-op while rolled back', () => {
+      store.addKey()
+      const length = store.history.length
+      store.undo()
+      expect(store.canRedo).toBe(true)
+
+      expect(store.saveState()).toBe(false)
+      expect(store.history).toHaveLength(length)
+      expect(store.canRedo).toBe(true)
+    })
+
+    it('should keep the complete history immutable while scrubbing in either direction', () => {
+      store.addKey({ x: 1 })
+      store.addKey({ x: 2 })
+      store.addKey({ x: 3 })
+      const originalHistory = JSON.stringify(store.history)
+      const originalLength = store.history.length
+
+      store.beginHistoryNavigation()
+      store.goToHistory(1)
+      store.saveState() // Simulates an incidental canvas-blur commit.
+      store.goToHistory(3)
+      store.goToHistory(0)
+      store.goToHistory(2)
+      store.endHistoryNavigation()
+
+      expect(store.history).toHaveLength(originalLength)
+      expect(JSON.stringify(store.history)).toBe(originalHistory)
+      expect(store.canRedo).toBe(true)
+    })
   })
 
   describe('property updates', () => {

@@ -11,6 +11,10 @@ import {
   clearGistFromUrl,
   extractErgogenUrlData,
   encodeKeyboardToZmkWizardUrl,
+  encodeDocumentToUrl,
+  decodeDocumentFromUrl,
+  generateDocumentShareableUrl,
+  extractDocumentFromCurrentUrl,
 } from '../url-sharing'
 import { Key, KeyboardMetadata, Keyboard, Serial } from '@adamws/kle-serial'
 
@@ -194,6 +198,26 @@ describe('url-sharing', () => {
       const decoded = decodeLayoutFromUrl(hashPart!)
 
       expect(decoded).toEqual(sampleKeyboard)
+    })
+  })
+
+  describe('versioned document URLs', () => {
+    const documentState = {
+      version: 1 as const,
+      history: [{ keys: [{ x: 0 }], metadata: {}, transforms: [] }],
+      historyIndex: 0,
+      filename: 'timeline',
+    }
+
+    it('round-trips the complete history payload', () => {
+      expect(decodeDocumentFromUrl(encodeDocumentToUrl(documentState))).toEqual(documentState)
+    })
+
+    it('generates and extracts a document URL', () => {
+      const url = generateDocumentShareableUrl(documentState)
+      expect(url).toContain('#document=')
+      mockLocation.hash = `#document=${url.split('#document=')[1]}`
+      expect(extractDocumentFromCurrentUrl()).toEqual(documentState)
     })
   })
 

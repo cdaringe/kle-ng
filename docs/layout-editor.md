@@ -46,6 +46,9 @@ The toolbar on the left side of the canvas contains the main editing tools:
 | <kbd>Shift</kbd>+<kbd>M</kbd>             | Open [Move Exactly Tool](#move-exactly-tool)         |
 | <kbd>Shift</kbd>+<kbd>R</kbd>             | Open [Rotate Selection Tool](#rotate-selection-tool) |
 
+The canvas footer shows the document history after the first edit. Drag its slider to roll back or
+forward through up to 50 saved states; editing an older state starts a new history branch.
+
 ## Selection Tool {#selection-tool}
 
 The Selection Tool is the default tool for working with keys.

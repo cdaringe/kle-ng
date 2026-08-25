@@ -5,7 +5,8 @@ import { Key, KeyboardMetadata, Keyboard, Serial } from '@adamws/kle-serial'
 import { D } from '../utils/decimal-math'
 import { toast } from '../composables/useToast'
 import {
-  generateShareableUrl,
+  generateDocumentShareableUrl,
+  extractDocumentFromCurrentUrl,
   extractLayoutFromCurrentUrl,
   clearShareFromUrl,
   extractGistFromCurrentUrl,
@@ -40,6 +41,12 @@ export { Key, Keyboard, KeyboardMetadata, type Array12 } from '@adamws/kle-seria
 
 // localStorage key for persisting lock rotations setting
 const LOCK_ROTATIONS_KEY = 'kle-ng-lock-rotations'
+const DOCUMENT_SESSION_KEY = 'kle-ng-document-session-v1'
+
+export interface KeyboardHistoryState {
+  keys: Key[]
+  metadata: KeyboardMetadata
+}
 
 export interface KeyboardState {
   keys: Key[]
@@ -48,7 +55,7 @@ export interface KeyboardState {
   filename: string // Original filename for downloads
   clipboard: Key[]
   historyIndex: number
-  history: { keys: Key[]; metadata: KeyboardMetadata }[]
+  history: KeyboardHistoryState[]
   dirty: boolean
   canvasMode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly'
   moveStep: number
@@ -81,12 +88,31 @@ export const useKeyboardStore = defineStore('keyboard', () => {
   const filename: Ref<string> = ref('')
   const clipboard: Ref<Key[]> = ref([])
   const historyIndex = ref(-1)
-  const history: Ref<
-    {
-      keys: Key[]
-      metadata: KeyboardMetadata
-    }[]
-  > = ref([])
+  const historyNavigationActive = ref(false)
+  const history: Ref<KeyboardHistoryState[]> = ref([])
+
+  const shouldPersistDocument = () =>
+    import.meta.env.MODE !== 'test' &&
+    typeof (globalThis as Record<string, unknown>).describe === 'undefined' &&
+    !(typeof navigator !== 'undefined' && navigator.webdriver)
+
+  const persistDocumentSession = () => {
+    if (!shouldPersistDocument()) return
+    try {
+      const documentState = {
+        version: 1 as const,
+        history: history.value,
+        historyIndex: historyIndex.value,
+        filename: filename.value,
+      }
+      localStorage.setItem(DOCUMENT_SESSION_KEY, JSON.stringify(documentState))
+      if (window.location.hash.startsWith('#document=')) {
+        window.history.replaceState({}, document.title, generateDocumentShareableUrl(documentState))
+      }
+    } catch (error) {
+      console.warn('Unable to persist editor session:', error)
+    }
+  }
   // Smart dirty detection: compare current state to baseline snapshot
   const baselineSnapshot = ref<string>('')
 
@@ -191,15 +217,46 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     }
   }
 
-  const saveState = () => {
-    // Remove any states after current index
-    history.value = history.value.slice(0, historyIndex.value + 1)
+  const stableSerialize = (value: unknown): string =>
+    JSON.stringify(value, (_key, item: unknown) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      return Object.keys(item as Record<string, unknown>)
+        .sort()
+        .reduce<Record<string, unknown>>((sorted, key) => {
+          sorted[key] = (item as Record<string, unknown>)[key]
+          return sorted
+        }, {})
+    })
 
-    // Add new state
-    history.value.push({
+  const normalizedHistoryState = (state: KeyboardHistoryState) => ({
+    keys: state.keys,
+    metadata: state.metadata,
+  })
+
+  const saveState = (force = false) => {
+    // Timeline scrubbing is read-only. In particular, ignore canvas blur commits
+    // caused by focusing or dragging the rollback control.
+    if (historyNavigationActive.value) return false
+    const nextState: KeyboardHistoryState = {
       keys: JSON.parse(JSON.stringify(keys.value)),
       metadata: JSON.parse(JSON.stringify(metadata.value)),
-    })
+    }
+
+    // Applying an unchanged form, transform, or JSON document is not an edit.
+    // Compare before truncating redo states so a no-op while rolled back preserves the branch.
+    const activeState = history.value[historyIndex.value]
+    if (
+      !force &&
+      activeState &&
+      stableSerialize(normalizedHistoryState(activeState)) ===
+        stableSerialize(normalizedHistoryState(nextState))
+    ) {
+      return false
+    }
+
+    // A real edit made while rolled back creates a new branch.
+    history.value = history.value.slice(0, historyIndex.value + 1)
+    history.value.push(nextState)
 
     historyIndex.value = history.value.length - 1
 
@@ -214,6 +271,8 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
     // Notify plate generator of layout change
     usePlateGeneratorStore().requestRegenerate()
+    persistDocumentSession()
+    return true
   }
 
   /**
@@ -514,6 +573,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
     // Notify plate generator of layout change
     usePlateGeneratorStore().requestRegenerate()
+    persistDocumentSession()
   }
 
   const redo = () => {
@@ -534,6 +594,28 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
     // Notify plate generator of layout change
     usePlateGeneratorStore().requestRegenerate()
+    persistDocumentSession()
+  }
+
+  const goToHistory = (index: number) => {
+    const target = Math.max(0, Math.min(Math.round(index), history.value.length - 1))
+    const state = history.value[target]
+    if (!state || target === historyIndex.value) return
+    historyIndex.value = target
+    keys.value = JSON.parse(JSON.stringify(state.keys))
+    metadata.value = JSON.parse(JSON.stringify(state.metadata))
+    selectedKeys.value = []
+    notifyKeysModified()
+    usePlateGeneratorStore().requestRegenerate()
+    persistDocumentSession()
+  }
+
+  const beginHistoryNavigation = () => {
+    historyNavigationActive.value = true
+  }
+
+  const endHistoryNavigation = () => {
+    historyNavigationActive.value = false
   }
 
   const updateKeyProperty = (key: Key, property: keyof Key, value: unknown) => {
@@ -682,8 +764,49 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     }
   }
 
+  const restoreDocument = (saved: {
+    history?: unknown[]
+    historyIndex?: number
+    filename?: string
+  }): boolean => {
+    if (!saved.history?.length || saved.history.length > 50) return false
+    const index = Math.max(
+      0,
+      Math.min(saved.historyIndex ?? saved.history.length - 1, saved.history.length - 1),
+    )
+    const state = saved.history[index] as KeyboardHistoryState | undefined
+    if (!state || !Array.isArray(state.keys) || state.keys.length > MAX_KEYS || !state.metadata) {
+      return false
+    }
+    history.value = JSON.parse(JSON.stringify(saved.history as KeyboardHistoryState[]))
+    historyIndex.value = index
+    keys.value = JSON.parse(JSON.stringify(state.keys))
+    metadata.value = JSON.parse(JSON.stringify(state.metadata))
+    filename.value = saved.filename || ''
+    selectedKeys.value = []
+    updateBaseline()
+    resetViewTrigger.value++
+    return true
+  }
+
   // Initialize with a sample layout for development/demo (not in tests)
   const initWithSample = async () => {
+    // Full document URLs include history and take precedence over every other source.
+    const urlDocument = extractDocumentFromCurrentUrl()
+    if (
+      urlDocument &&
+      restoreDocument(
+        urlDocument as {
+          history: KeyboardHistoryState[]
+          historyIndex: number
+          filename?: string
+        },
+      )
+    ) {
+      persistDocumentSession()
+      return
+    }
+
     // Always process URL-based layouts first — this must run even in test/webdriver
     // environments because e2e tests use #share= and #url= hashes for specific scenarios.
     if (loadFromShareUrl()) {
@@ -694,6 +817,24 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     }
     if (await loadFromGistUrl()) {
       return
+    }
+
+    // Resume the complete local editor document, including undo/redo history.
+    if (shouldPersistDocument()) {
+      try {
+        const raw = localStorage.getItem(DOCUMENT_SESSION_KEY)
+        if (raw) {
+          const saved = JSON.parse(raw) as {
+            history?: KeyboardHistoryState[]
+            historyIndex?: number
+            filename?: string
+          }
+          if (restoreDocument(saved)) return
+        }
+      } catch (error) {
+        console.warn('Unable to restore editor session:', error)
+        localStorage.removeItem(DOCUMENT_SESSION_KEY)
+      }
     }
 
     // Skip the default sample keyboard in test environments (unit tests and e2e via webdriver).
@@ -740,7 +881,9 @@ export const useKeyboardStore = defineStore('keyboard', () => {
   }
 
   // Toolbar actions
-  const setCanvasMode = (mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly') => {
+  const setCanvasMode = (
+    mode: 'select' | 'mirror-h' | 'mirror-v' | 'rotate' | 'move-exactly',
+  ) => {
     canvasMode.value = mode
     // Reset any ongoing operations when switching modes
     mouseDragMode.value = 'none'
@@ -1045,10 +1188,12 @@ export const useKeyboardStore = defineStore('keyboard', () => {
 
   // URL Sharing functionality
   const generateShareUrl = (): string => {
-    const keyboard = new Keyboard()
-    keyboard.keys = keys.value
-    keyboard.meta = metadata.value
-    return generateShareableUrl(keyboard)
+    return generateDocumentShareableUrl({
+      version: 1,
+      history: history.value,
+      historyIndex: historyIndex.value,
+      filename: filename.value,
+    })
   }
 
   const loadFromShareUrl = (): boolean => {
@@ -1579,6 +1724,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     clipboard,
     historyIndex,
     history,
+    historyNavigationActive,
     dirty,
     resetViewTrigger,
 
@@ -1627,6 +1773,9 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     handleSystemClipboardData,
     undo,
     redo,
+    goToHistory,
+    beginHistoryNavigation,
+    endHistoryNavigation,
     updateKeyProperty,
     updateSelectedKeys,
     loadKeyboard,
@@ -1666,6 +1815,7 @@ export const useKeyboardStore = defineStore('keyboard', () => {
     loadFromShareUrl,
     loadFromGistUrl,
     processCurrentUrl,
+    restoreDocument,
 
     // Store management
     cleanup,
